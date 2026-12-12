@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 
 from core.application.blocker_resolution import BlockerResolutionService, ResolvedBlocker
+from core.application.build_sync import BUILD_FACT_SOURCE, failing_builds
 from core.application.checkin_drift import (
     CHECKIN_DRIFT_FACT_SOURCE,
     COMMIT_FACT_SOURCE,
@@ -851,6 +852,11 @@ class RiskService:
                 tenant_id, project_id, nodes_by_id, edges, repo_scope, as_of
             )
         )
+        findings.extend(
+            await self._failing_build_drift(
+                tenant_id, project_id, nodes_by_id, edges, repo_scope, as_of
+            )
+        )
         findings.extend(await self._checkin_drift(tenant_id, project_id, nodes_by_id, edges, as_of))
         return findings
 
@@ -1011,6 +1017,75 @@ class RiskService:
                     ),
                 )
             )
+        return findings
+
+    async def _failing_build_drift(
+        self,
+        tenant_id: str,
+        project_id: str,
+        nodes_by_id: Mapping[str, GraphNode],
+        contains_edges: Sequence[GraphEdge],
+        repo_scope: set[str],
+        as_of: date,
+    ) -> list[DriftFinding]:
+        """Issues the tracker shows done although their code fails to build.
+
+        Merged, the build is the target branch's after the merge; still open,
+        the request's own. Structural like ``merged_issue_open``: nobody's
+        status is downgraded for it.
+        """
+        done = {
+            key: task
+            for key, task in _project_tasks(project_id, nodes_by_id, contains_edges).items()
+            if (_string_metadata(task, "state") or "").lower() == "done"
+        }
+        if not done or not repo_scope:
+            return []
+        failing = failing_builds(
+            await self._time_series_repository.list_recent_facts(
+                tenant_id, sources=(BUILD_FACT_SOURCE,), limit=_RISK_FACT_SCAN_LIMIT
+            )
+        )
+        if not failing:
+            return []
+        requests_by_key = await self._merge_requests_by_issue_key(tenant_id, repo_scope, set(done))
+        assignees = {
+            edge.to_node_id: edge.from_node_id
+            for edge in await self._graph_repository.list_edges(
+                tenant_id, kind=EdgeKind.ASSIGNED_TO
+            )
+            if edge.to_node_id in done and edge.is_active_on(as_of)
+        }
+        findings: list[DriftFinding] = []
+        for key, requests in sorted(requests_by_key.items()):
+            for request in sorted(requests, key=lambda fact: fact.observed_at, reverse=True):
+                repo = _payload_str(request.payload, "repo") or "repo"
+                build = failing.get((repo, _payload_str(request.payload, "build_sha") or ""))
+                if build is None:
+                    continue
+                branch = _payload_str(build.payload, "merged_into")
+                findings.append(
+                    self._drift_finding(
+                        tenant_id=tenant_id,
+                        kind=DriftFindingKind.DONE_WITH_FAILING_BUILD,
+                        severity=Rag.AMBER,
+                        entity_ref=done[key].ref,
+                        workstream_id=None,
+                        reason=(
+                            f"{key} is done, but the build on {branch} failed after its merge."
+                            if branch
+                            else f"{key} is done, but its open merge request fails to build."
+                        ),
+                        owner_id=assignees.get(key),
+                        stated_source=None,
+                        evidence=RiskEvidence(
+                            identifier=f"{repo}#{_payload_str(request.payload, 'id') or '?'}",
+                            url=_payload_str(build.payload, "web_url")
+                            or _payload_str(request.payload, "web_url"),
+                        ),
+                    )
+                )
+                break
         return findings
 
     async def _merge_requests_by_issue_key(
@@ -1668,6 +1743,7 @@ def _issue_label(issue: GraphNode | None, issue_id: str) -> str:
 # issue's key and the disagreement, never anyone's reply.
 _DRIFT_REASONS: dict[DriftFindingKind, str] = {
     DriftFindingKind.MERGED_ISSUE_OPEN: "{label} merged but still open in {tracker}",
+    DriftFindingKind.DONE_WITH_FAILING_BUILD: "{label} done but its code fails to build",
     DriftFindingKind.SAID_IN_REVIEW_NO_MR: (
         "{label} said to be in review, but no open merge request names it"
     ),

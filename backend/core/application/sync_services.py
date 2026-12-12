@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from uuid import uuid4
 
+from core.application.build_sync import sync_builds
 from core.application.sync_recording import recording_sync_failure, succeeded_cursor
 from core.domain.errors import ProviderUnavailable
 from core.domain.graph import (
@@ -998,6 +999,9 @@ class VcsReadSyncService:
                 await self._append_pull_request_fact(
                     pull_request, repo_name, repo.ref, observed, members
                 )
+            await sync_builds(
+                self._vcs_provider, self._time_series_repository, repo_name, repo.ref, observed
+            )
 
             timestamps = [
                 *(commit.committed_at for commit in commits),
@@ -1253,7 +1257,7 @@ def _pull_request_state(pull_request: PullRequest) -> dict[str, JsonScalar]:
     raw_state = metadata.get("state")
     state = "merged" if pull_request.merged else "closed" if raw_state == "closed" else "open"
     values: dict[str, JsonScalar] = {"state": state, "draft": bool(metadata.get("draft"))}
-    for key in ("source_branch", "web_url"):
+    for key in ("source_branch", "target_branch", "build_sha", "web_url"):
         value = metadata.get(key)
         if isinstance(value, str) and value:
             values[key] = value

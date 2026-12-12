@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 
 from core.domain.errors import ProviderUnavailable
 from core.domain.integrations import (
+    BuildResult,
     CalendarEvent,
     Commit,
     Issue,
@@ -259,6 +260,9 @@ class FakeVcsProvider:
         return [
             pull_request for pull_request in self.pull_requests if pull_request.author == author
         ]
+
+    async def build_for_commit(self, tenant_id: str, repo: str, sha: str) -> BuildResult | None:
+        return None
 
 
 @dataclass

@@ -33,6 +33,9 @@ class DriftFindingKind(StrEnum):
     SAID_IN_REVIEW_NO_MR = "said_in_review_no_mr"
     #: Two people's check-ins gave different ETAs for the same issue on one day.
     ETA_DISAGREEMENT = "eta_disagreement"
+    #: The issue tracker shows an issue done while its code is red in CI: the
+    #: branch its merge request went into, or the request itself while open.
+    DONE_WITH_FAILING_BUILD = "done_with_failing_build"
 
 
 class RiskFindingStatus(StrEnum):

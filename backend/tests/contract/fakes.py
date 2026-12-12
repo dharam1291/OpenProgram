@@ -159,6 +159,7 @@ class FakeVcsProvider:
     repos: list[Repo] = field(default_factory=list)
     commits: list[Commit] = field(default_factory=list)
     pull_requests: list[PullRequest] = field(default_factory=list)
+    builds: dict[str, str] = field(default_factory=dict)
 
     async def list_repos(self, tenant_id: str) -> list[Repo]:
         return [repo for repo in self.repos if repo.tenant_id == tenant_id]
@@ -187,6 +188,17 @@ class FakeVcsProvider:
         return [
             pull_request for pull_request in self.pull_requests if pull_request.author == author
         ]
+
+    async def build_for_commit(self, tenant_id: str, repo: str, sha: str) -> BuildResult | None:
+        status = self.builds.get(sha)
+        if status is None:
+            return None
+        return BuildResult(
+            tenant_id=tenant_id,
+            id=sha,
+            status=status,
+            metadata={"web_url": f"https://ci.test/{sha}"},
+        )
 
 
 @dataclass

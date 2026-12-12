@@ -228,6 +228,16 @@ class Commit:
     metadata: Mapping[str, JsonScalar] = field(default_factory=dict)
 
 
+class BuildStatus(StrEnum):
+    """A build's outcome, in provider-neutral words."""
+
+    SUCCESS = "success"
+    FAILED = "failed"
+    CANCELED = "canceled"
+    #: Queued, running, or waiting on a person.
+    PENDING = "pending"
+
+
 @dataclass(frozen=True, kw_only=True)
 class BuildResult:
     tenant_id: str

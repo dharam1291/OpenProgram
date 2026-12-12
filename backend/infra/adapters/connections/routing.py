@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from core.domain.integrations import (
+    BuildResult,
     CalendarEvent,
     Commit,
     Issue,
@@ -119,6 +120,9 @@ class TenantRoutedVcsProvider:
 
     async def list_pull_requests_for(self, author: UserRef) -> list[PullRequest]:
         return await (await self._pick(author.tenant_id)).list_pull_requests_for(author)
+
+    async def build_for_commit(self, tenant_id: str, repo: str, sha: str) -> BuildResult | None:
+        return await (await self._pick(tenant_id)).build_for_commit(tenant_id, repo, sha)
 
 
 @dataclass(frozen=True)

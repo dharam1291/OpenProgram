@@ -13,6 +13,8 @@ from opentelemetry import trace
 from core.domain.errors import ProviderUnavailable
 from core.domain.graph import JsonScalar
 from core.domain.integrations import (
+    BuildResult,
+    BuildStatus,
     Commit,
     PullRequest,
     PullRequestEvent,
@@ -39,6 +41,27 @@ _REVIEW_STATES: Mapping[str, PullRequestEventKind] = {
     "commented": PullRequestEventKind.REVIEW,
     "dismissed": PullRequestEventKind.REVIEW,
 }
+
+# How a finished check run, or a commit status, counts. One not listed (skipped,
+# stale) says nothing about the commit.
+_BUILD_OUTCOMES: Mapping[str, BuildStatus] = {
+    "success": BuildStatus.SUCCESS,
+    "neutral": BuildStatus.SUCCESS,
+    "failure": BuildStatus.FAILED,
+    "error": BuildStatus.FAILED,
+    "timed_out": BuildStatus.FAILED,
+    "startup_failure": BuildStatus.FAILED,
+    "cancelled": BuildStatus.CANCELED,
+    "action_required": BuildStatus.PENDING,
+    "pending": BuildStatus.PENDING,
+}
+# The commit takes the first of these any of its checks has: one failure fails it.
+_BUILD_PRECEDENCE = (
+    BuildStatus.FAILED,
+    BuildStatus.PENDING,
+    BuildStatus.CANCELED,
+    BuildStatus.SUCCESS,
+)
 
 
 @dataclass(frozen=True)
@@ -111,6 +134,37 @@ class GitHubVcsAdapter:
                     if _after_cursor(pull_request.updated_at, cursor)
                 ]
             return await self._with_histories(credentials, owner, name, pull_requests)
+
+    async def build_for_commit(self, tenant_id: str, repo: str, sha: str) -> BuildResult | None:
+        """The commit's check runs (Actions, apps) and statuses (older CI), as one outcome."""
+        with _tracer.start_as_current_span("github.build_for_commit"):
+            credentials = await self._credentials(tenant_id)
+            owner, name = _repo_parts(repo, credentials.owner)
+            commit = f"/repos/{quote(owner, safe='')}/{quote(name, safe='')}/commits/{sha}"
+            params = {"per_page": str(_PAGE_SIZE)}
+            runs, statuses = await asyncio.gather(
+                self._get_json(credentials, f"{commit}/check-runs", params=params),
+                self._get_json(credentials, f"{commit}/status", params=params),
+            )
+        urls: dict[BuildStatus, str | None] = {}
+        for run in _items(runs, "check_runs"):
+            finished = run.get("status") == "completed"
+            outcome = _BUILD_OUTCOMES.get(str(run.get("conclusion") if finished else "pending"))
+            if outcome is not None:
+                urls.setdefault(outcome, _optional_string(run, "html_url"))
+        for status in _items(statuses, "statuses"):
+            outcome = _BUILD_OUTCOMES.get(str(status.get("state")))
+            if outcome is not None:
+                urls.setdefault(outcome, _optional_string(status, "target_url"))
+        for outcome in _BUILD_PRECEDENCE:
+            if outcome in urls:
+                return BuildResult(
+                    tenant_id=tenant_id,
+                    id=sha,
+                    status=outcome,
+                    metadata={"web_url": urls[outcome]},
+                )
+        return None
 
     async def _with_histories(
         self,
@@ -285,6 +339,11 @@ def _line_comment_events(payload: Mapping[str, object]) -> list[PullRequestEvent
     return events
 
 
+def _items(payload: object, key: str) -> list[Mapping[str, object]]:
+    """The objects of a response that wraps its list in an object."""
+    return _list_payload(payload.get(key) if isinstance(payload, Mapping) else None)
+
+
 def _login(payload: Mapping[str, object], key: str) -> str | None:
     return _optional_string(_optional_mapping(payload, key) or {}, "login")
 
@@ -335,6 +394,15 @@ def _map_commit(tenant_id: str, repo: str, payload: Mapping[str, object]) -> Com
     )
 
 
+def _build_sha(payload: Mapping[str, object]) -> str | None:
+    """The commit whose build speaks for the request: its merge commit, or its head while open."""
+    if payload.get("merged_at"):
+        return _optional_string(payload, "merge_commit_sha")
+    if payload.get("state") == "closed":
+        return None
+    return _optional_string(_optional_mapping(payload, "head") or {}, "sha")
+
+
 def _map_pull_request(tenant_id: str, repo: str, payload: Mapping[str, object]) -> PullRequest:
     author = _map_user(tenant_id, _optional_mapping(payload, "user"), None)
     return PullRequest(
@@ -355,6 +423,8 @@ def _map_pull_request(tenant_id: str, repo: str, payload: Mapping[str, object]) 
                 "draft": payload.get("draft"),
                 "web_url": payload.get("html_url"),
                 "source_branch": _optional_string(_optional_mapping(payload, "head") or {}, "ref"),
+                "target_branch": _optional_string(_optional_mapping(payload, "base") or {}, "ref"),
+                "build_sha": _build_sha(payload),
             }
         ),
     )

@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 import respx
 
 from core.domain.integrations import SyncCursor, UserRef
-from infra.adapters.github.github_adapter import GitHubVcsAdapter
+from infra.adapters.github.github_adapter import GitHubVcsAdapter, _build_sha
 
 
 @respx.mock
@@ -190,3 +191,56 @@ async def test_github_adapter_keeps_a_request_whose_timeline_fails() -> None:
     pull_requests = await adapter.list_pull_requests("demo", "repo")
 
     assert [(pr.id, pr.events) for pr in pull_requests] == [("7", None)]
+
+
+_COMMIT = "https://github.test/repos/acme/repo/commits/abc123"
+
+
+@pytest.mark.parametrize(
+    ("runs", "statuses", "expected"),
+    [
+        pytest.param([], [], None, id="no-ci"),
+        pytest.param([("completed", "success"), ("completed", "skipped")], [], "success", id="ok"),
+        pytest.param([("completed", "failure"), ("in_progress", None)], [], "failed", id="failed"),
+        pytest.param([("completed", "success"), ("queued", None)], [], "pending", id="unfinished"),
+        pytest.param([("completed", "success")], ["failure"], "failed", id="older-ci-failed"),
+    ],
+)
+@respx.mock
+async def test_github_build_folds_checks_and_statuses(
+    runs: list[tuple[str, str | None]], statuses: list[str], expected: str | None
+) -> None:
+    adapter = GitHubVcsAdapter(base_url="https://github.test", token="ghp-test", owner="acme")
+    check_runs = [{"status": state, "conclusion": conclusion} for state, conclusion in runs]
+    respx.get(f"{_COMMIT}/check-runs").mock(
+        return_value=httpx.Response(200, json={"check_runs": check_runs})
+    )
+    respx.get(f"{_COMMIT}/status").mock(
+        return_value=httpx.Response(200, json={"statuses": [{"state": s} for s in statuses]})
+    )
+
+    build = await adapter.build_for_commit("demo", "repo", "abc123")
+
+    assert (build.status if build else None) == expected
+
+
+@pytest.mark.parametrize(
+    ("state", "merged_at", "build_sha"),
+    [
+        # An open request's merge_commit_sha is only GitHub's trial merge.
+        ("open", None, "head1"),
+        ("closed", "2026-01-10T09:30:00Z", "merge1"),
+        ("closed", None, None),
+    ],
+)
+def test_github_build_commit_of_a_request(
+    state: str, merged_at: str | None, build_sha: str | None
+) -> None:
+    payload = {
+        "state": state,
+        "merged_at": merged_at,
+        "merge_commit_sha": "merge1",
+        "head": {"sha": "head1"},
+    }
+
+    assert _build_sha(payload) == build_sha

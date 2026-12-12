@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 import respx
 
 from core.domain.integrations import SyncCursor, UserRef
-from infra.adapters.gitlab.gitlab_adapter import GitLabVcsAdapter
+from infra.adapters.gitlab.gitlab_adapter import GitLabVcsAdapter, _build_sha
 
 
 @respx.mock
@@ -247,3 +248,48 @@ async def test_gitlab_adapter_reads_every_page_of_a_long_history() -> None:
 
     assert len(pull_requests[0].events or ()) == 103
     assert [call.request.url.params["page"] for call in route.calls] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    ("pipelines", "expected"),
+    [
+        pytest.param([], None, id="no-ci"),
+        pytest.param([("push", "success"), ("push", "failed")], "success", id="newest-wins"),
+        pytest.param([("push", "manual")], "pending", id="unfinished"),
+        pytest.param(
+            [("duo_workflow", "success"), ("schedule", "success"), ("push", "failed")],
+            "failed",
+            id="not-hidden-by-other-jobs",
+        ),
+    ],
+)
+@respx.mock
+async def test_gitlab_build_is_the_newest_build_pipeline(
+    pipelines: list[tuple[str, str]], expected: str | None
+) -> None:
+    adapter = GitLabVcsAdapter(base_url="https://gitlab.test/api/v4", token="glpat-test")
+    respx.get("https://gitlab.test/api/v4/projects/openprogram%2Frepo/pipelines").mock(
+        return_value=httpx.Response(
+            200, json=[{"id": 9, "source": source, "status": s} for source, s in pipelines]
+        )
+    )
+
+    build = await adapter.build_for_commit("demo", "openprogram/repo", "abc123")
+
+    assert (build.status if build else None) == expected
+
+
+@pytest.mark.parametrize(
+    ("payload", "build_sha"),
+    [
+        ({"state": "opened"}, "head1"),
+        ({"state": "merged", "merge_commit_sha": "merge1", "squash_commit_sha": "sq1"}, "merge1"),
+        ({"state": "merged", "squash_commit_sha": "sq1"}, "sq1"),
+        ({"state": "merged"}, "head1"),
+        ({"state": "closed"}, None),
+    ],
+)
+def test_gitlab_build_commit_of_a_request(
+    payload: dict[str, object], build_sha: str | None
+) -> None:
+    assert _build_sha({"sha": "head1", **payload}) == build_sha

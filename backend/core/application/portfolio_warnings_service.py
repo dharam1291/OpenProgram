@@ -74,6 +74,7 @@ _DISAGREE = frozenset(
         DriftFindingKind.SAID_DONE_NO_PR,
         DriftFindingKind.SAID_IN_REVIEW_NO_MR,
         DriftFindingKind.ETA_DISAGREEMENT,
+        DriftFindingKind.DONE_WITH_FAILING_BUILD,
     }
 )
 _RISK_GROUPS: dict[RiskRuleId, WarningKind] = {

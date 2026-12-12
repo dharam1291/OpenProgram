@@ -13,6 +13,8 @@ from opentelemetry import trace
 from core.domain.errors import ProviderUnavailable
 from core.domain.graph import JsonScalar
 from core.domain.integrations import (
+    BuildResult,
+    BuildStatus,
     Commit,
     PullRequest,
     PullRequestEvent,
@@ -41,6 +43,26 @@ _SYSTEM_NOTE_EVENTS: tuple[tuple[str, PullRequestEventKind], ...] = (
     ("unmarked as a work in progress", PullRequestEventKind.READY),
     ("marked this merge request as draft", PullRequestEventKind.DRAFT),
     ("marked as a work in progress", PullRequestEventKind.DRAFT),
+)
+
+
+# A finished pipeline's status; any other is still waiting or running.
+_BUILD_OUTCOMES: Mapping[str, BuildStatus] = {
+    "success": BuildStatus.SUCCESS,
+    "failed": BuildStatus.FAILED,
+    "canceled": BuildStatus.CANCELED,
+}
+# Pipelines listed on a commit that do not build it: agent runs, scans and
+# scheduled jobs. They start after the build and would hide its outcome.
+_NOT_A_BUILD = frozenset(
+    {
+        "container_registry_push",
+        "duo_workflow",
+        "ondemand_dast_scan",
+        "ondemand_dast_validation",
+        "schedule",
+        "security_orchestration_policy",
+    }
 )
 
 
@@ -114,6 +136,27 @@ class GitLabVcsAdapter:
                     if _after_cursor(merge_request.updated_at, cursor)
                 ]
             return await self._with_histories(credentials, repo, merge_requests)
+
+    async def build_for_commit(self, tenant_id: str, repo: str, sha: str) -> BuildResult | None:
+        """The commit's newest build pipeline: a re-run replaces the one before it."""
+        with _tracer.start_as_current_span("gitlab.build_for_commit"):
+            credentials = await self._credentials(tenant_id)
+            payload = await self._get_json(
+                credentials,
+                f"/projects/{_project_id(repo)}/pipelines",
+                params={"sha": sha, "order_by": "id", "sort": "desc", "per_page": "100"},
+            )
+        for pipeline in _list_payload(payload):
+            status = str(pipeline.get("status"))
+            if pipeline.get("source") in _NOT_A_BUILD or status == "skipped":
+                continue
+            return BuildResult(
+                tenant_id=tenant_id,
+                id=str(pipeline.get("id")),
+                status=_BUILD_OUTCOMES.get(status, BuildStatus.PENDING),
+                metadata={"web_url": _optional_string(pipeline, "web_url")},
+            )
+        return None
 
     async def _with_histories(
         self,
@@ -365,9 +408,24 @@ def _map_merge_request(
                 "draft": payload.get("draft") or payload.get("work_in_progress"),
                 "web_url": payload.get("web_url"),
                 "source_branch": payload.get("source_branch"),
+                "target_branch": payload.get("target_branch"),
+                "build_sha": _build_sha(payload),
             }
         ),
     )
+
+
+def _build_sha(payload: Mapping[str, object]) -> str | None:
+    """The commit whose build speaks for the request: the one it merged as, or its head."""
+    if payload.get("state") == "closed":
+        return None
+    merged_as = None
+    if payload.get("state") == "merged":
+        merged_as = _optional_string(payload, "merge_commit_sha") or _optional_string(
+            payload, "squash_commit_sha"
+        )
+    # A fast-forward merge leaves the head itself on the target branch.
+    return merged_as or _optional_string(payload, "sha")
 
 
 def gitlab_api_url(base_url: str) -> str:

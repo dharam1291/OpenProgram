@@ -1265,6 +1265,7 @@ def _drift_finding_words(finding: DriftFinding, key: str | None, day: AttentionD
     issue = key or "an issue"
     words = {
         DriftFindingKind.MERGED_ISSUE_OPEN: f"{issue} is merged but still open in {day.tracker}",
+        DriftFindingKind.DONE_WITH_FAILING_BUILD: f"{issue} is done but its code fails to build",
         DriftFindingKind.SAID_IN_REVIEW_NO_MR: (
             f"{issue} is said to be in review with no open merge request"
         ),
