@@ -4,12 +4,12 @@ import ipaddress
 import json
 from datetime import time
 from functools import lru_cache
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from core.domain.auth import Role
 from core.domain.escalation import EscalationPolicy, default_escalation_policy
@@ -38,6 +38,11 @@ DEFAULT_SYNC_QUEUE_CONCURRENCY = 4
 # own tool loop, so the cap bounds what one question can cost.
 MAX_ASK_INVESTIGATE_STEPS = 5
 
+# A list setting as an environment writes it: comma-separated, a JSON array, or
+# blank for none. NoDecode hands the raw text to the field's own validator;
+# without it pydantic-settings parses the value as JSON first and refuses the rest.
+StringList = Annotated[tuple[str, ...], NoDecode]
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -51,7 +56,7 @@ class Settings(BaseSettings):
     environment: str = "local"
     tenant_id: str = "demo"
     runtime_mode: Literal["container", "memory"] = "container"
-    cors_origins: tuple[str, ...] = (
+    cors_origins: StringList = (
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:5174",
@@ -93,9 +98,9 @@ class Settings(BaseSettings):
     checkin_fill_schedule_id: str = "openprogram-checkin-fill"
     # Every day of the week: a member's own check-in days decide.
     checkin_fill_cron: str = "*/15 * * * *"
-    jira_sync_projects: tuple[str, ...] = ()
-    github_sync_repos: tuple[str, ...] = ()
-    calendar_sync_user_ids: tuple[str, ...] = ()
+    jira_sync_projects: StringList = ()
+    github_sync_repos: StringList = ()
+    calendar_sync_user_ids: StringList = ()
     calendar_sync_window_days: int = 1
     jira_sync_cron: str = "0 * * * *"
     # Each Jira sync also reads the history of the issues it saw change, as
@@ -291,7 +296,7 @@ class Settings(BaseSettings):
     oidc_issuer_url: str | None = None
     oidc_client_id: str | None = None
     oidc_client_secret: str | None = None
-    oidc_scopes: tuple[str, ...] = ("openid", "profile", "email")
+    oidc_scopes: StringList = ("openid", "profile", "email")
     auth_public_backend_url: str = "http://127.0.0.1:8000"
     auth_frontend_url: str = "http://localhost:5173"
     # The console's public address, for links in what OpenProgram sends out (the
@@ -305,9 +310,9 @@ class Settings(BaseSettings):
     auth_csrf_header_name: str = "x-csrf-token"
     auth_cookie_secure: bool = False
     auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
-    auth_allowed_return_paths: tuple[str, ...] = ("/",)
-    auth_allowed_return_origins: tuple[str, ...] = ()
-    oidc_role_claim_paths: tuple[str, ...] = (
+    auth_allowed_return_paths: StringList = ("/",)
+    auth_allowed_return_origins: StringList = ()
+    oidc_role_claim_paths: StringList = (
         "realm_access.roles",
         "resource_access.<client_id>.roles",
         "groups",

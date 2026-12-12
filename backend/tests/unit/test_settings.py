@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -9,6 +11,7 @@ from pydantic import ValidationError
 from config.settings import Settings
 from core.domain.auth import Role
 
+ENV_EXAMPLE = Path(__file__).resolve().parents[3] / ".env.example"
 SECRET_KEY = "q6boIR1bNUZ-gozCYInhKglccJM7x11ysXmhquzIoUQ="
 
 
@@ -496,3 +499,53 @@ def test_investigate_runs_on_its_own_model_only_when_one_is_set() -> None:
     assert _settings(secret_key=SECRET_KEY, litellm_model="m-1").ask_investigate_llm_model == "m-1"
     deep = _settings(secret_key=SECRET_KEY, litellm_model="m-1", ask_investigate_model="m-2")
     assert deep.ask_investigate_llm_model == "m-2"
+
+
+def _clear_openprogram_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.startswith("OPENPROGRAM_"):
+            monkeypatch.delenv(name)
+
+
+def test_the_committed_env_example_loads_as_a_dotenv_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `cp .env.example .env` is the README's first step; make migrate and make api read it.
+    _clear_openprogram_environment(monkeypatch)
+
+    settings = cast(Callable[..., Settings], Settings)(_env_file=ENV_EXAMPLE)
+
+    assert "http://localhost:5175" in settings.cors_origins
+    assert settings.jira_sync_projects == ()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("acme/api, acme/web", ("acme/api", "acme/web"), id="comma-separated"),
+        pytest.param('["acme/api", "acme/web"]', ("acme/api", "acme/web"), id="json"),
+        pytest.param("acme/api", ("acme/api",), id="one"),
+        pytest.param("", (), id="blank"),
+    ],
+)
+def test_a_list_setting_reads_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: tuple[str, ...]
+) -> None:
+    _clear_openprogram_environment(monkeypatch)
+    monkeypatch.setenv("OPENPROGRAM_SECRET_KEY", SECRET_KEY)
+    monkeypatch.setenv("OPENPROGRAM_GITHUB_SYNC_REPOS", raw)
+    monkeypatch.setenv("OPENPROGRAM_CORS_ORIGINS", raw)
+
+    settings = _settings()
+
+    assert settings.github_sync_repos == expected
+    assert settings.cors_origins == expected
+
+
+def test_a_malformed_json_list_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_openprogram_environment(monkeypatch)
+    monkeypatch.setenv("OPENPROGRAM_SECRET_KEY", SECRET_KEY)
+    monkeypatch.setenv("OPENPROGRAM_GITHUB_SYNC_REPOS", '["acme/api"')
+
+    with pytest.raises(ValidationError):
+        _settings()
